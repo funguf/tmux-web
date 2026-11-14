@@ -102,7 +102,8 @@ tty=$(tmux display-message -p -t "$TMUX_PANE" '#{pane_tty}' 2>/dev/null) || exit
 exit 0
 ```
 
-Then run it when Claude Code finishes or asks for you, in `~/.claude/settings.json`:
+Then run it when Claude Code finishes, waits for you or asks you a question, in
+`~/.claude/settings.json`:
 
 ```json
 {
@@ -112,10 +113,19 @@ Then run it when Claude Code finishes or asks for you, in `~/.claude/settings.js
     ],
     "Notification": [
       { "hooks": [{ "type": "command", "command": "~/.claude/hooks/tmux-bell.sh" }] }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [{ "type": "command", "command": "~/.claude/hooks/tmux-bell.sh" }]
+      }
     ]
   }
 }
 ```
+
+If you already have hooks for these events, add the command to them rather than replacing them.
+`AGENTS.md` has a command that checks and re-adds the three entries.
 
 The tab of that session flashes whenever its panel is out of sight.
 
