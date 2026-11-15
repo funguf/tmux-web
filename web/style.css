@@ -303,6 +303,23 @@ button:disabled {
   align-items: center;
 }
 
+/* Tabs stay on one line and scroll sideways (tab-strip.js; dockview `scrollbars: 'native'`).
+   The scrollbar is hidden so it does not take height from the 32px header. */
+.dv-tabs-container:not(.dv-tabs-container-vertical) {
+  scrollbar-width: none;
+}
+
+.dv-tabs-container:not(.dv-tabs-container-vertical)::-webkit-scrollbar {
+  display: none;
+}
+
+/* dockview sets `touch-action: none` on tabs so a flick on one starts a drag; the strip is
+   mostly tabs, so on a touch screen a swipe over them must scroll it. Mouse drag still works;
+   on touch, hold then drag vertically. */
+.dv-tabs-container:not(.dv-tabs-container-vertical) .dv-tab {
+  touch-action: pan-x;
+}
+
 /* ---- tabs ------------------------------------------------------------------------------- */
 
 .tmw-tab {
@@ -819,16 +836,6 @@ button:disabled {
   border: 1px solid var(--border);
   background: var(--bg-raised);
   color: var(--text);
-}
-
-.setting-row select {
-  height: 26px;
-  max-width: 160px;
-  padding: 0 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg);
-  color: var(--text-strong);
 }
 
 .setting-row input[type="checkbox"] {

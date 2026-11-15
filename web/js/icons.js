@@ -33,6 +33,10 @@ const ICONS = {
     ['path', { d: 'M3 5.5v7.5a0.5 0.5 0 0 0 0.5 0.5H11' }],
   ],
   claude: [['path', { d: 'M8 2v12M2.8 5l10.4 6M2.8 11l10.4-6' }]],
+  keyboard: [
+    ['rect', { x: 1.5, y: 3.5, width: 13, height: 9, rx: 1.5 }],
+    ['path', { d: 'M4 6.5h0.01M6.7 6.5h0.01M9.3 6.5h0.01M12 6.5h0.01M4 9.5h0.01M12 9.5h0.01M6 9.5h4' }],
+  ],
   terminal: [['path', { d: 'M2.5 4l4 4-4 4M8 12.5h5.5' }]],
   refresh: [['path', { d: 'M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3' }]],
   copy: [

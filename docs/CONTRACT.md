@@ -517,8 +517,13 @@ Required behaviour:
    renderer: `<div data-testid="tab" data-session=<name>>` with a connection dot, the title
    (exactly the session name), a Claude badge, and a close button. Double-click on a tab toggles
    maximise of its group; middle-click closes the panel. Closing a panel never kills the session.
-   When a group's header is too narrow for all its tabs, they wrap onto more rows (every tab stays
-   visible; the header grows and the terminal shrinks to fit) instead of hiding in an overflow list.
+   Tabs are a single line: the header stays one row (32px) at any width. When the tabs do not
+   fit, the strip scrolls sideways (touch swipe, trackpad, or the mouse wheel; dockview option
+   `scrollbars: 'native'`, scrollbar hidden) and there is no overflow dropdown
+   (`disableTabsOverflowList`). dockview turns a vertical wheel over an overflowing strip into a
+   horizontal scroll, and the active tab is kept fully in view (`tab-strip.js`). On touch screens `.dv-tab` has
+   `touch-action: pan-x`, so a swipe over the tabs scrolls; dragging a tab with touch needs a hold
+   first.
 4. **Group header actions** (right side, `data-testid` = `header-split-right`,
    `header-split-down`, `header-upload`, `header-maximize`): split right / split down open the
    picker in split mode and place the chosen session in a new group right of / below this group;
@@ -597,10 +602,13 @@ Required behaviour:
     in application-cursor mode. Ctrl/Alt are sticky: one tap arms the next key (`is-armed`,
     `aria-pressed`), a second tap within 350 ms locks (`is-locked`), a later tap clears. Typed
     single characters pass through `ExtraKeys.transform()` (Ctrl: control codes; Alt: `ESC` prefix);
-    bar arrows with modifiers send `ESC [ 1 ; 5|3|7 x`, Alt+Tab `ESC Tab`. Visibility is the
-    per-device `localStorage` key `tmux-web.extraKeys` = `auto` (default, shown when
-    `(pointer: coarse)` matches) | `on` | `off`, set from the settings popover
-    (`extra-keys-mode` select); hidden = `hidden` attribute. When `window.visualViewport` exists,
+    bar arrows with modifiers send `ESC [ 1 ; 5|3|7 x`, Alt+Tab `ESC Tab`. The bar is hidden by
+    default (`hidden` attribute) and is only available when `(any-pointer: coarse)` matches (any
+    touch screen). The keyboard icon button in the top bar, right after "Add panel"
+    (`extra-keys-btn`, `aria-pressed`, hidden when unavailable, never takes focus from the
+    terminal) toggles it; the choice is the per-device `localStorage` key `tmux-web.extraKeysShown`
+    (`1` = shown, anything else hidden; the old `tmux-web.extraKeys` key is ignored and removed).
+    Hiding the bar turns an armed or locked Ctrl/Alt off. When `window.visualViewport` exists,
     `#app` is `position: fixed` sized by `--app-height` / `--app-top` (visual viewport height and
     offsetTop, updated on its resize/scroll), so the bar stays above the iOS keyboard and the
     terminals refit through their ResizeObservers.

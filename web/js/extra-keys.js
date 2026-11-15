@@ -5,9 +5,11 @@
  * come from the soft keyboard: terminal-panel.js passes its typed data through `transform()`.
  */
 import { el } from './dom.js';
+import { EventHub } from './emitter.js';
 
-const STORAGE_KEY = 'tmux-web.extraKeys';
-const MODES = ['auto', 'on', 'off'];
+const STORAGE_KEY = 'tmux-web.extraKeysShown';
+/** Key of the old Auto / Always / Never setting; no longer used, removed on load. */
+const OLD_STORAGE_KEY = 'tmux-web.extraKeys';
 const DOUBLE_TAP_MS = 350;
 
 /** id, label (also the aria-label) and what it does. */
@@ -52,26 +54,33 @@ function controlOf(char) {
   }
 }
 
-function readMode() {
+/** Whether the user turned the bar on for this device ('1'); anything else means hidden. */
+function readShown() {
   try {
-    const value = window.localStorage.getItem(STORAGE_KEY);
-    return MODES.includes(value) ? value : 'auto';
+    window.localStorage.removeItem(OLD_STORAGE_KEY);
+    return window.localStorage.getItem(STORAGE_KEY) === '1';
   } catch {
-    return 'auto';
+    return false;
   }
 }
 
-export class ExtraKeys {
-  #mode = readMode();
+/**
+ * The bar is available on touch screens only and hidden until the top bar's keyboard button turns
+ * it on. Emits "change" whenever `shown`, `available` or `visible` may have changed.
+ */
+export class ExtraKeys extends EventHub {
+  #shown = readShown();
   /** @type {{ctrl: 'off'|'armed'|'locked', alt: 'off'|'armed'|'locked'}} */
   #state = { ctrl: 'off', alt: 'off' };
   #lastTap = { ctrl: 0, alt: 0 };
   #bypass = false;
   #buttons = new Map();
-  #coarse = window.matchMedia ? window.matchMedia('(pointer: coarse)') : null;
+  // Any touch input counts (an iPad with a trackpad keyboard still has a touch screen).
+  #coarse = window.matchMedia ? window.matchMedia('(any-pointer: coarse)') : null;
 
   /** @param {{workspace: any, registry: Map<string, any>}} services */
   constructor(services, parent = document.getElementById('app')) {
+    super();
     this.services = services;
     this.element = el('div', {
       class: 'extra-keys',
@@ -101,27 +110,48 @@ export class ExtraKeys {
     this.#updateVisibility();
   }
 
-  get mode() {
-    return this.#mode;
+  /** Whether this device has a touch screen, so the bar can be used at all. */
+  get available() {
+    return Boolean(this.#coarse?.matches);
+  }
+
+  /** Whether the user asked for the bar (remembered per device). */
+  get shown() {
+    return this.#shown;
   }
 
   get visible() {
     return !this.element.hidden;
   }
 
-  setMode(mode) {
-    this.#mode = MODES.includes(mode) ? mode : 'auto';
+  setShown(shown) {
+    this.#shown = Boolean(shown);
     try {
-      window.localStorage.setItem(STORAGE_KEY, this.#mode);
+      if (this.#shown) window.localStorage.setItem(STORAGE_KEY, '1');
+      else window.localStorage.removeItem(STORAGE_KEY);
     } catch {
       // storage unavailable: the choice lasts until the page is reloaded
     }
     this.#updateVisibility();
   }
 
+  toggle() {
+    this.setShown(!this.#shown);
+  }
+
   #updateVisibility() {
-    const show = this.#mode === 'on' || (this.#mode === 'auto' && Boolean(this.#coarse?.matches));
-    this.element.hidden = !show;
+    const visible = this.available && this.#shown;
+    this.element.hidden = !visible;
+    // A hidden Ctrl/Alt must not silently change what is typed next.
+    if (!visible) this.#resetModifiers();
+    this.emit('change');
+  }
+
+  #resetModifiers() {
+    for (const name of ['ctrl', 'alt']) {
+      this.#setState(name, 'off');
+      this.#lastTap[name] = 0;
+    }
   }
 
   /**

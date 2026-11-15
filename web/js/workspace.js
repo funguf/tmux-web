@@ -12,7 +12,7 @@ import { createDockview, themeDark } from '../vendor/dockview-core/dockview-core
 import { uid } from './dom.js';
 import { EventHub } from './emitter.js';
 import { HeaderActions } from './header-actions.js';
-import { wrapAllTabs } from './tab-rows.js';
+import { scrollableTabs } from './tab-strip.js';
 import { TerminalPanel } from './terminal-panel.js';
 import { TerminalTab } from './terminal-tab.js';
 
@@ -52,6 +52,10 @@ export class Workspace extends EventHub {
       defaultRenderer: 'always',
       disableFloatingGroups: true,
       announcements: false,
+      // The tab strip is one line that scrolls (see tab-strip.js): native scrolling so a touch
+      // swipe works, and no overflow dropdown since every tab is reachable by scrolling.
+      scrollbars: 'native',
+      disableTabsOverflowList: true,
       defaultTabComponent: TAB_COMPONENT,
       createComponent: ({ id, name }) =>
         name === TERMINAL_COMPONENT ? new TerminalPanel(services, id) : new UnknownPanel(name),
@@ -60,7 +64,7 @@ export class Workspace extends EventHub {
     });
 
     this.disposables = [
-      wrapAllTabs(this.api),
+      scrollableTabs(this.api),
       this.api.onDidLayoutChange(() => this.emit('change')),
       this.api.onDidMaximizedGroupChange(() => this.emit('change')),
       this.api.onDidAddPanel((panel) => {

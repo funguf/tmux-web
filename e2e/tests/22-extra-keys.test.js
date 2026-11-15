@@ -1,7 +1,8 @@
 /**
  * The extra-keys bar for phones: Esc, Tab, Ctrl, Alt, arrows and symbols that the soft keyboard
- * lacks, sticky Ctrl/Alt, the "Extra keys" setting, and a layout that keeps the terminal above
- * the bar (and the bar inside the visual viewport).
+ * lacks, sticky Ctrl/Alt, the top-bar button that shows and hides it (off by default, touch
+ * screens only), and a layout that keeps the terminal above the bar (and the bar inside the
+ * visual viewport).
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -19,8 +20,11 @@ describe('extra keys bar', () => {
   const ctx = useEnv('extra-keys');
   let sessions = 0;
 
-  /** A phone-sized touch page (like 17-touch-scroll) with one panel at a prompt. */
-  async function openMobile({ viewport = { width: 390, height: 664 } } = {}) {
+  /**
+   * A phone-sized touch page (like 17-touch-scroll) with one panel at a prompt. The bar is hidden
+   * by default; `showBar` taps the top-bar button to show it.
+   */
+  async function openMobile({ viewport = { width: 390, height: 664 }, showBar = true } = {}) {
     const { env } = ctx;
     sessions += 1;
     const session = `xk-${sessions}`;
@@ -41,9 +45,15 @@ describe('extra keys bar', () => {
     await ui.waitForPrompt(page, panel.id);
     await ui.clickTerminal(page, panel.id);
     await ui.waitForTerminalFocus(page, panel.id);
+    if (showBar) {
+      await toggleButton(page).tap();
+      await page.getByTestId('extra-keys').waitFor({ state: 'visible' });
+    }
     return { page, panel, session };
   }
 
+  const toggleButton = (page) => page.getByTestId('extra-keys-btn');
+  const focusInTerminal = (page) => page.evaluate(() => (document.activeElement?.className ?? '').includes('xterm-helper-textarea'));
   const key = (page, id) => page.getByTestId(`extra-key-${id}`);
   const tap = (page, id) => key(page, id).tap();
   const barVisible = (page) => page.getByTestId('extra-keys').isVisible();
@@ -61,18 +71,105 @@ describe('extra keys bar', () => {
     await waitFor('cat to end', async () => (await lines(page, panel)).some((l) => l.includes('^C')) && (await lines(page, panel)).some((l) => l.startsWith('$')));
   }
 
-  it('is hidden on a desktop context and shows all 13 keys on a phone', TEST, async () => {
+  it('is off by default: no button and no bar on a desktop, a button on a phone', TEST, async () => {
     const { env } = ctx;
     const page = await env.freshPage();
     env.tmux.newSession('xk-desktop', { cwd: env.dir('xk-desktop') });
     await ui.addPanel(page, 'xk-desktop');
     assert.equal(await barVisible(page), false, 'no bar on a mouse device');
     assert.equal(await page.getByTestId('extra-keys').count(), 1);
+    assert.equal(await toggleButton(page).count(), 1);
+    assert.equal(await toggleButton(page).isVisible(), false, 'no button on a mouse device');
 
+    const mobile = await openMobile({ showBar: false });
+    assert.equal(await mobile.page.evaluate(() => matchMedia('(any-pointer: coarse)').matches), true);
+    assert.equal(await barVisible(mobile.page), false, 'the bar is hidden by default');
+    assert.equal(await toggleButton(mobile.page).isVisible(), true);
+    assert.equal(await toggleButton(mobile.page).getAttribute('aria-pressed'), 'false');
+    assert.equal(await toggleButton(mobile.page).getAttribute('aria-label'), 'Show extra keys (Esc, Tab, Ctrl, Alt, arrows)');
+    assert.equal(await mobile.page.getByTestId('extra-keys-mode').count(), 0, 'the old setting is gone');
+    // The button sits right after "Add panel".
+    const order = await mobile.page.evaluate(() =>
+      [...document.querySelector('.top-right').children].map((node) => node.dataset.testid),
+    );
+    assert.deepEqual(order.slice(0, 2), ['add-panel-btn', 'extra-keys-btn']);
+    // The top bar neither wraps nor overflows at phone width.
+    const bar = await mobile.page.evaluate(() => {
+      const top = document.getElementById('top-bar');
+      return { scrollWidth: top.scrollWidth, clientWidth: top.clientWidth, height: top.getBoundingClientRect().height };
+    });
+    assert.ok(bar.scrollWidth <= bar.clientWidth, `the top bar overflows: ${JSON.stringify(bar)}`);
+    if (SHOTS) {
+      fs.mkdirSync(SHOTS, { recursive: true });
+      await mobile.page.screenshot({ path: path.join(SHOTS, 'phone-top-bar.png') });
+    }
+    assert.deepEqual(mobile.page.__errors, []);
+  });
+
+  it('the button shows and hides the bar, keeps the terminal focused and is remembered', TEST, async () => {
+    const { page, panel } = await openMobile({ showBar: false });
+    assert.equal(await page.evaluate(() => localStorage.getItem('tmux-web.extraKeysShown')), null);
+    // The old Auto / Always / Never key is ignored and removed.
+    await page.evaluate(() => localStorage.setItem('tmux-web.extraKeys', 'on'));
+    await ui.reloadApp(page);
+    assert.equal(await barVisible(page), false, 'the old "on" mode does not show the bar');
+    assert.equal(await page.evaluate(() => localStorage.getItem('tmux-web.extraKeys')), null, 'the old key is removed');
+
+    await ui.clickTerminal(page, panel.id);
+    await ui.waitForTerminalFocus(page, panel.id);
+    await toggleButton(page).tap();
+    await page.getByTestId('extra-keys').waitFor({ state: 'visible' });
+    assert.equal(await toggleButton(page).getAttribute('aria-pressed'), 'true');
+    assert.equal(await toggleButton(page).getAttribute('aria-label'), 'Hide extra keys');
+    assert.equal(await page.evaluate(() => localStorage.getItem('tmux-web.extraKeysShown')), '1');
+    assert.equal(await focusInTerminal(page), true, 'the button did not take the focus from the terminal');
+    await ui.waitForTerminalFocus(page, panel.id);
+
+    await ui.reloadApp(page);
+    assert.equal(await barVisible(page), true, 'shown survives a reload');
+    assert.equal(await toggleButton(page).getAttribute('aria-pressed'), 'true');
+
+    await toggleButton(page).tap();
+    await page.getByTestId('extra-keys').waitFor({ state: 'hidden' });
+    assert.equal(await toggleButton(page).getAttribute('aria-pressed'), 'false');
+    assert.equal(await page.evaluate(() => localStorage.getItem('tmux-web.extraKeysShown')), null);
+    await ui.reloadApp(page);
+    assert.equal(await barVisible(page), false, 'hidden survives a reload');
+    assert.deepEqual(page.__errors, []);
+  });
+
+  it('hiding the bar turns an armed or locked Ctrl off', TEST, async () => {
+    const { page, panel } = await openMobile();
+    await startCat(page, panel);
+    await tap(page, 'ctrl');
+    assert.equal(await key(page, 'ctrl').getAttribute('aria-pressed'), 'true');
+    await toggleButton(page).tap();
+    await page.getByTestId('extra-keys').waitFor({ state: 'hidden' });
+    await toggleButton(page).tap();
+    await page.getByTestId('extra-keys').waitFor({ state: 'visible' });
+    assert.equal(await key(page, 'ctrl').getAttribute('aria-pressed'), 'false', 'Ctrl is off again');
+    assert.equal(await key(page, 'ctrl').getAttribute('class'), 'extra-key');
+    await page.keyboard.type('g');
+    await waitFor('a plain g, not ^G', async () => (await lines(page, panel)).some((l) => l === 'g'));
+    await page.keyboard.press('Enter');
+
+    // A locked Alt is cleared too, also while the bar is hidden (so a hidden Alt cannot linger).
+    await key(page, 'alt').dispatchEvent('click');
+    await key(page, 'alt').dispatchEvent('click');
+    assert.ok((await key(page, 'alt').getAttribute('class')).includes('is-locked'));
+    await toggleButton(page).tap();
+    await page.getByTestId('extra-keys').waitFor({ state: 'hidden' });
+    await page.keyboard.type('x');
+    await waitFor('a plain x, not ^[x', async () => (await lines(page, panel)).some((l) => l === 'x'));
+    await toggleButton(page).tap();
+    await page.getByTestId('extra-keys').waitFor({ state: 'visible' });
+    assert.equal(await key(page, 'alt').getAttribute('aria-pressed'), 'false');
+    await endCat(page, panel);
+    assert.deepEqual(page.__errors, []);
+  });
+
+  it('shows all 13 keys on a phone', TEST, async () => {
     const mobile = await openMobile();
-    const coarse = await mobile.page.evaluate(() => matchMedia('(pointer: coarse)').matches);
-    console.log(`# (pointer: coarse) matches in the mobile context: ${coarse}`);
-    assert.equal(await barVisible(mobile.page), true);
     const ids = await mobile.page.locator('.extra-keys .extra-key').evaluateAll((nodes) => nodes.map((n) => n.dataset.key));
     assert.deepEqual(ids, KEY_IDS);
     for (const id of KEY_IDS) await key(mobile.page, id).scrollIntoViewIfNeeded();
@@ -163,41 +260,6 @@ describe('extra keys bar', () => {
     await tap(page, 'ctrlc');
   });
 
-  it('the Extra keys setting (Auto / Always / Never) persists across a reload', TEST, async () => {
-    const { env } = ctx;
-    const mobile = await openMobile();
-    const { page } = mobile;
-    const choose = async (value) => {
-      await page.getByTestId('settings-btn').tap();
-      await page.getByTestId('extra-keys-mode').selectOption(value);
-      await page.keyboard.press('Escape');
-    };
-    await choose('off');
-    assert.equal(await barVisible(page), false);
-    assert.equal(await page.evaluate(() => localStorage.getItem('tmux-web.extraKeys')), 'off');
-    await ui.reloadApp(page);
-    assert.equal(await barVisible(page), false, 'Never survives a reload');
-    await choose('auto');
-    assert.equal(await barVisible(page), true);
-    await ui.reloadApp(page);
-    assert.equal(await barVisible(page), true);
-
-    // Desktop: Always shows the bar and the choice persists.
-    const desktop = await env.freshPage();
-    assert.equal(await barVisible(desktop), false);
-    await desktop.getByTestId('settings-btn').click();
-    assert.equal(await desktop.getByTestId('extra-keys-mode').inputValue(), 'auto');
-    await desktop.getByTestId('extra-keys-mode').selectOption('on');
-    assert.equal(await barVisible(desktop), true);
-    await ui.reloadApp(desktop);
-    assert.equal(await barVisible(desktop), true);
-    await desktop.getByTestId('settings-btn').click();
-    assert.equal(await desktop.getByTestId('extra-keys-mode').inputValue(), 'on');
-    await desktop.getByTestId('extra-keys-mode').selectOption('auto');
-    assert.equal(await barVisible(desktop), false);
-    assert.equal(await desktop.evaluate(() => localStorage.getItem('tmux-web.extraKeys')), 'auto');
-  });
-
   it('the terminal ends above the bar, also in a short viewport', TEST, async () => {
     const { page, panel } = await openMobile();
     const geometry = async () => {
@@ -206,8 +268,10 @@ describe('extra keys bar', () => {
       const view = await page.evaluate(() => ({ h: window.visualViewport?.height ?? innerHeight }));
       return { screenBottom: screen.y + screen.height, barTop: bar.y, barBottom: bar.y + bar.height, height: view.h };
     };
-    let g = await geometry();
-    assert.ok(g.screenBottom <= g.barTop + 0.5, `terminal overlaps the bar: ${JSON.stringify(g)}`);
+    let g = await waitFor('the terminal to refit above the bar', async () => {
+      const current = await geometry();
+      return current.screenBottom <= current.barTop + 0.5 ? current : null;
+    });
     assert.ok(g.barBottom <= g.height + 0.5, `bar outside the viewport: ${JSON.stringify(g)}`);
 
     if (SHOTS) {
@@ -217,6 +281,23 @@ describe('extra keys bar', () => {
       await page.screenshot({ path: path.join(SHOTS, 'extra-keys-ctrl.png') });
       await tap(page, 'ctrl');
     }
+
+    // Hiding the bar gives the space back to the terminal, showing it takes it again.
+    await toggleButton(page).tap();
+    await page.getByTestId('extra-keys').waitFor({ state: 'hidden' });
+    const hiddenBottom = await waitFor('the terminal grows into the freed space', async () => {
+      const screen = await ui.terminalPanel(page, panel.id).locator('.xterm-screen').boundingBox();
+      const bottom = screen.y + screen.height;
+      return bottom > g.screenBottom + 10 ? bottom : null;
+    });
+    const area = await ui.workArea(page);
+    assert.ok(hiddenBottom <= area.y + area.height + 0.5, 'the terminal stays inside the work area');
+    await toggleButton(page).tap();
+    await page.getByTestId('extra-keys').waitFor({ state: 'visible' });
+    await waitFor('the terminal ends above the bar again', async () => {
+      g = await geometry();
+      return g.screenBottom <= g.barTop + 0.5;
+    });
 
     await page.setViewportSize({ width: 390, height: 400 });
     await waitFor('the layout to follow the viewport', async () => {
