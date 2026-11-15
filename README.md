@@ -44,7 +44,8 @@ install -m 0755 target/release/tmux-web ~/.local/bin/
 
 Requirements: Linux, tmux 3.2 or newer (tested with 3.4), a Rust toolchain to build it and a
 modern browser. Claude Code is optional: it is only needed for the badges and the bell hook
-below. The web UI is embedded in the binary; there is no JavaScript build step.
+below. The web UI is embedded in the binary; there is no JavaScript build step. Pages load their files from build-versioned URLs, and an open
+page reloads itself after the server was updated and restarted.
 
 ## Run
 

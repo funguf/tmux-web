@@ -7,6 +7,8 @@
 use crate::security::percent_decode;
 use rust_embed::RustEmbed;
 use std::borrow::Cow;
+use std::hash::{DefaultHasher, Hasher};
+use std::sync::OnceLock;
 
 #[derive(RustEmbed)]
 #[folder = "web/"]
@@ -37,6 +39,72 @@ pub fn lookup(request_path: &str) -> Option<Asset> {
         etag: format!("\"{}\"", hex::encode(&hash[..8])),
         data: file.data,
     })
+}
+
+/// Short id of this build of the front end: the first 12 hex characters of a hash over every
+/// embedded asset's path and SHA-256 content hash, in sorted path order (std's `DefaultHasher`
+/// with its fixed keys: stable for one binary, which is all a cache key needs). It changes whenever any file
+/// under `web/` changes and is the same for the same files. Computed once (at startup, see
+/// [`build_id`] callers); a debug build reads `web/` from disk at that moment.
+pub fn build_id() -> &'static str {
+    static BUILD: OnceLock<String> = OnceLock::new();
+    BUILD.get_or_init(|| {
+        let mut names: Vec<String> = WebAssets::iter().map(|name| name.into_owned()).collect();
+        names.sort();
+        let mut hasher = DefaultHasher::new();
+        for name in names {
+            if let Some(file) = WebAssets::get(&name) {
+                hasher.write(name.as_bytes());
+                hasher.write(&[0]);
+                hasher.write(&file.metadata.sha256_hash());
+            }
+        }
+        hex::encode(&hasher.finish().to_be_bytes()[..6])
+    })
+}
+
+/// Splits `/v/<build>/<rest>` into the build id and `/<rest>`. `None` when the path has no such
+/// prefix (including an id with characters a build id never has), so it is looked up as is.
+pub fn split_versioned(request_path: &str) -> Option<(&str, &str)> {
+    let after = request_path.strip_prefix("/v/")?;
+    let slash = after.find('/')?;
+    let (id, rest) = after.split_at(slash);
+    let id_ok = !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    id_ok.then_some((id, rest))
+}
+
+/// True for the entry page's own paths (`/` and `/index.html`).
+pub fn is_index_path(request_path: &str) -> bool {
+    matches!(request_path, "/" | "/index.html")
+}
+
+/// The entry page with every asset reference moved under `v/<build>/` (still relative, so it works
+/// below any base path) and a `tmux-web-build` meta tag. `None` when the page is missing.
+pub fn render_index() -> Option<Asset> {
+    let mut asset = lookup("/")?;
+    let html = String::from_utf8_lossy(&asset.data).into_owned();
+    let build = build_id();
+    let mut html = html;
+    for reference in [
+        r#"href="vendor/xterm/xterm.css""#,
+        r#"href="vendor/dockview-core/dockview.css""#,
+        r#"href="style.css""#,
+        r#"src="js/main.js""#,
+    ] {
+        let (attribute, value) = reference.split_once('"').expect("attribute");
+        html = html.replace(reference, &format!("{attribute}\"v/{build}/{value}"));
+    }
+    html = html.replacen(
+        "<title>",
+        &format!("<meta name=\"tmux-web-build\" content=\"{build}\" />\n    <title>"),
+        1,
+    );
+    asset.data = Cow::Owned(html.into_bytes());
+    Some(asset)
 }
 
 /// Maps a request path to a path inside `web/`: `/` becomes the index page; anything that could
@@ -131,6 +199,58 @@ mod tests {
                 "{name}: {actual} != {expected}"
             );
         }
+    }
+
+    #[test]
+    fn the_build_id_is_short_hex_and_stable() {
+        let id = build_id();
+        assert_eq!(id.len(), 12);
+        assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(build_id(), id);
+    }
+
+    #[test]
+    fn versioned_paths_split_and_odd_ids_do_not() {
+        assert_eq!(
+            split_versioned("/v/3fa9c1d2e4b5/js/main.js"),
+            Some(("3fa9c1d2e4b5", "/js/main.js"))
+        );
+        assert_eq!(split_versioned("/v/abc/../x"), Some(("abc", "/../x")));
+        for path in [
+            "/js/main.js",
+            "/v/",
+            "/v/abc",
+            "/v//js/main.js",
+            "/v/../js/main.js",
+            "/v/a%2eb/x",
+        ] {
+            assert_eq!(split_versioned(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn the_rendered_index_points_every_asset_at_the_build() {
+        let build = build_id();
+        let page = render_index().expect("index");
+        let html = String::from_utf8(page.data.into_owned()).unwrap();
+        for target in [
+            "vendor/xterm/xterm.css",
+            "vendor/dockview-core/dockview.css",
+            "style.css",
+            "js/main.js",
+        ] {
+            assert!(
+                html.contains(&format!("\"v/{build}/{target}\"")),
+                "{target}"
+            );
+            assert!(
+                !html.contains(&format!("\"{target}\"")),
+                "{target} unrewritten"
+            );
+        }
+        assert!(html.contains(&format!(
+            "<meta name=\"tmux-web-build\" content=\"{build}\" />"
+        )));
     }
 
     #[test]

@@ -337,7 +337,7 @@ behaviour is frozen by §7 and §8.
 
 | Method & path | Request | Success | Errors |
 |---|---|---|---|
-| `GET /api/info` | — | `{"version","hostname","tmux_socket","upload_max_bytes","auth":"none"\|"token"}` | — |
+| `GET /api/info` | — | `{"version","hostname","tmux_socket","build","upload_max_bytes","auth":"none"\|"token"}` (`build`: id of the embedded front end, see §7.3) | — |
 | `GET /api/status` | — | `TmuxStatus` (below) | — |
 | `POST /api/sessions` | `{"name":s,"cwd"?:s}` | 201 `{"id":"$4","name":s}` | 400 `invalid_name`, 409 `exists`, 500 `tmux_error` |
 | `POST /api/sessions/rename` | `{"name":old,"new_name":new}` | 200 `{"name":new}` | 400 `invalid_name`, 404 `not_found`, 409 `exists`, 503 `no_server` |
@@ -370,6 +370,13 @@ Server → client JSON text frames, `type` first:
 Client → server frames are ignored. The server pings every 30 s. A lagging subscriber is
 re-sent the full `status` frame.
 
+**Updates.** When the events socket opens again after having been closed (not on the first
+connect), the page fetches `GET /api/info` and compares `build` with its own
+`<meta name="tmux-web-build">`. If they differ it shows the toast "tmux-web was updated,
+reloading…" and calls `location.reload()` about 1 s later; layout and sessions are restored on
+load. A build id is reloaded for at most once per 60 s (kept in `sessionStorage`), and a page
+without the meta tag never reloads.
+
 ### 7.2 `GET /ws/attach?session=<name>&cols=<n>&rows=<n>`
 
 `cols` clamp 2..=1000 (default 80), `rows` clamp 2..=500 (default 24).
@@ -388,6 +395,20 @@ re-sent the full `status` frame.
 `GET /` serves `web/index.html`; `GET /<path>` serves the embedded `web/<path>`; unknown
 paths → 404 (JSON for `/api/*`). `.js`/`.mjs` → `text/javascript; charset=utf-8`.
 Vendored type definitions live outside `web/` in `vendor-types/` and are neither embedded nor served.
+
+Static files go out with `Cache-Control: no-cache` and a content-hash `ETag` (304 on a match).
+
+**Build id and versioned URLs.** At startup the server computes a 12-hex-character build id over
+the path and content of every embedded file in sorted order (it changes when any file under
+`web/` changes). Every static file is also served at `/v/<build>/<path>` with the same content
+type and ETag, through the same lookup and the same authentication as the unversioned path. For
+the current build id the response is `Cache-Control: private, max-age=31536000, immutable`; for
+any other id (an older page fetching lazily) the current file is served with `no-cache`, not 404.
+`GET /` and `/index.html` are rendered per request: the stylesheet and `js/main.js` references
+become `v/<build>/…` (still relative, so a base path works) and
+`<meta name="tmux-web-build" content="<build>">` is added; the page goes out with
+`Cache-Control: no-store`. Relative module imports then resolve inside `/v/<build>/`, so a cache
+keyed by URL can never serve old code for a new build. `GET /api/info` reports the same `build`.
 
 ## 8. Behaviour specs
 

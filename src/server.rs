@@ -355,8 +355,36 @@ async fn fallback(method: Method, uri: Uri, headers: HeaderMap) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return method_not_allowed().await;
     }
-    match assets::lookup(path) {
-        Some(asset) => asset_response(asset, &headers),
+    // `/v/<build>/<file>`: the same file as `/<file>`. The current build is immutable (its URL
+    // changes with the content); any other id is an older page fetching lazily and gets the
+    // current file, revalidated like an unversioned one.
+    let (lookup_path, immutable) = match assets::split_versioned(path) {
+        Some((build, rest)) => (rest, build == assets::build_id()),
+        None => (path, false),
+    };
+    if assets::is_index_path(lookup_path) {
+        return match assets::render_index() {
+            Some(asset) => {
+                let mut response = asset_response(asset, &HeaderMap::new());
+                let headers = response.headers_mut();
+                headers.remove(header::ETAG);
+                headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                response
+            }
+            None => json_error(StatusCode::NOT_FOUND, "not_found", "no such file"),
+        };
+    }
+    match assets::lookup(lookup_path) {
+        Some(asset) => {
+            let mut response = asset_response(asset, &headers);
+            if immutable {
+                response.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("private, max-age=31536000, immutable"),
+                );
+            }
+            response
+        }
         None => json_error(StatusCode::NOT_FOUND, "not_found", "no such file"),
     }
 }
@@ -433,6 +461,7 @@ async fn json_body<T: DeserializeOwned>(request: Request) -> ApiResult<T> {
 async fn api_info(State(app): State<AppState>) -> Json<Value> {
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "build": assets::build_id(),
         "hostname": app.hostname,
         "tmux_socket": app.config.tmux.describe(),
         "upload_max_bytes": app.config.max_upload_bytes,
@@ -1095,6 +1124,8 @@ pub async fn serve(
     }
     tracing::info!(addr = %local, "listening on {local}");
 
+    // Fix the build id before the first request: it covers the files as they are at startup.
+    assets::build_id();
     let app = router(state.clone());
     let listener = listener.tap_io(|stream| {
         // Keystroke echo must not wait for Nagle's algorithm.
@@ -1377,6 +1408,7 @@ mod tests {
         assert_eq!(info["upload_max_bytes"], 25 * 1024 * 1024);
         assert!(info.get("auto_restore").is_none() && info.get("auto_restore_on_start").is_none());
         assert_eq!(info["auth"], "none");
+        assert_eq!(info["build"], assets::build_id());
         assert_eq!(reply.headers[header::CACHE_CONTROL], "no-store");
         assert_eq!(reply.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
     }
@@ -2336,6 +2368,112 @@ mod tests {
 
         let css = get_json(&h, "/vendor/xterm/xterm.css").await;
         assert_eq!(css.headers[header::CONTENT_TYPE], "text/css; charset=utf-8");
+    }
+
+    #[tokio::test]
+    async fn versioned_paths_serve_the_same_files_and_immutable_only_for_this_build() {
+        let h = harness();
+        let build = assets::build_id();
+        let plain = get_json(&h, "/js/main.js").await;
+        assert_eq!(plain.status, StatusCode::OK);
+        assert_eq!(plain.headers[header::CACHE_CONTROL], "no-cache");
+
+        let current = get_json(&h, &format!("/v/{build}/js/main.js")).await;
+        assert_eq!(current.status, StatusCode::OK);
+        assert_eq!(
+            current.headers[header::CACHE_CONTROL],
+            "private, max-age=31536000, immutable"
+        );
+        assert_eq!(current.headers[header::ETAG], plain.headers[header::ETAG]);
+        assert_eq!(
+            current.headers[header::CONTENT_TYPE],
+            plain.headers[header::CONTENT_TYPE]
+        );
+        assert_eq!(current.body, plain.body);
+
+        let other = get_json(&h, "/v/000000000000/js/main.js").await;
+        assert_eq!(other.status, StatusCode::OK);
+        assert_eq!(other.headers[header::CACHE_CONTROL], "no-cache");
+        assert_eq!(other.headers[header::ETAG], plain.headers[header::ETAG]);
+        assert_eq!(other.body, plain.body);
+
+        // Conditional requests work on the versioned path too.
+        let etag = current.headers[header::ETAG].to_str().unwrap().to_string();
+        let cached = send(
+            &h,
+            Method::GET,
+            &format!("/v/{build}/js/main.js"),
+            &[("if-none-match", &etag)],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(cached.status, StatusCode::NOT_MODIFIED);
+
+        // The same lookup rules apply: no traversal, no hidden files, no missing files.
+        for path in [
+            format!("/v/{build}/../Cargo.toml"),
+            format!("/v/{build}/%2e%2e/Cargo.toml"),
+            format!("/v/{build}/vendor/../../Cargo.toml"),
+            format!("/v/{build}/vendor/addon-fit/addon-fit.d.ts"),
+            format!("/v/{build}/nope.js"),
+            "/v/..%2f..%2fCargo.toml".to_string(),
+        ] {
+            assert_eq!(
+                get_json(&h, &path).await.status,
+                StatusCode::NOT_FOUND,
+                "{path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_entry_page_is_versioned_uncached_and_names_its_build() {
+        let h = harness();
+        let build = assets::build_id();
+        for path in ["/", "/index.html", &format!("/v/{build}/index.html")] {
+            let page = get_json(&h, path).await;
+            assert_eq!(page.status, StatusCode::OK, "{path}");
+            assert_eq!(page.headers[header::CACHE_CONTROL], "no-store", "{path}");
+            assert_eq!(
+                page.headers[header::CONTENT_TYPE],
+                "text/html; charset=utf-8"
+            );
+            let html = String::from_utf8(page.body).unwrap();
+            assert!(
+                html.contains(&format!("src=\"v/{build}/js/main.js\"")),
+                "{path}"
+            );
+            assert!(
+                html.contains(&format!("href=\"v/{build}/style.css\"")),
+                "{path}"
+            );
+            assert!(
+                html.contains(&format!(
+                    "<meta name=\"tmux-web-build\" content=\"{build}\" />"
+                )),
+                "{path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn versioned_paths_need_the_token_like_any_static_file() {
+        let h = harness_with(FakeTmux::with_sessions(&[]), &["--token", "tok"]);
+        let build = assets::build_id();
+        let plain = get_json(&h, "/js/main.js").await;
+        assert_eq!(plain.status, StatusCode::UNAUTHORIZED);
+        let versioned = get_json(&h, &format!("/v/{build}/js/main.js")).await;
+        assert_eq!(versioned.status, plain.status);
+        assert_eq!(versioned.body, plain.body);
+        let signed_in = send(
+            &h,
+            Method::GET,
+            &format!("/v/{build}/js/main.js"),
+            &[("authorization", "Bearer tok")],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(signed_in.status, StatusCode::OK);
     }
 
     #[tokio::test]

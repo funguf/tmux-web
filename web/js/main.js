@@ -19,6 +19,7 @@ import { SettingsPopover } from './settings-popover.js';
 import { StatusStore } from './status-store.js';
 import { installTestHook } from './test-hook.js';
 import { toast } from './toast.js';
+import { reloadIfUpdated } from './update-check.js';
 import { TopBar } from './top-bar.js';
 import { startViewportFit } from './viewport-fit.js';
 import { Workspace } from './workspace.js';
@@ -77,9 +78,16 @@ installTestHook({ ready, workspace, registry });
 const events = new EventsClient(api);
 events.on('status', (frame) => store.applyStatus(frame));
 events.on('layout', (frame) => onRemoteLayout(frame));
+let eventsDropped = false;
 events.on('connection', ({ connected }) => {
   store.setEventsConnected(connected);
   if (connected && !store.info) void loadInfo();
+  if (!connected) eventsDropped = true;
+  else if (eventsDropped) {
+    // Back after a drop (maybe a restart): did the server get a new build meanwhile?
+    eventsDropped = false;
+    void reloadIfUpdated({ api, toast });
+  }
 });
 store.on('status', (status) => workspace.syncWithStatus(status));
 // Opening the page asks for tmux: if the first status says it is down, start it (this once).
