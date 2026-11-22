@@ -12,7 +12,7 @@ import * as ui from '../lib/app.js';
 import { TEST, useEnv } from '../lib/suite.js';
 import { sleep, waitFor } from '../lib/wait.js';
 
-const KEY_IDS = ['esc', 'tab', 'ctrl', 'alt', 'left', 'down', 'up', 'right', 'pipe', 'slash', 'dash', 'tilde', 'ctrlc'];
+const KEY_IDS = ['paste', 'esc', 'tab', 'ctrl', 'alt', 'left', 'down', 'up', 'right', 'pipe', 'slash', 'dash', 'tilde', 'ctrlc'];
 /** Set TMUX_WEB_SHOT_DIR to save screenshots of the bar (none by default). */
 const SHOTS = process.env.TMUX_WEB_SHOT_DIR ?? '';
 
@@ -32,6 +32,7 @@ describe('extra keys bar', () => {
     await env.closePage();
     await env.resetLayout();
     const context = await env.browser.newContext({ viewport, hasTouch: true, isMobile: true });
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(env.server.url).origin });
     const page = await context.newPage();
     env.context = context;
     env.page = page;
@@ -168,7 +169,7 @@ describe('extra keys bar', () => {
     assert.deepEqual(page.__errors, []);
   });
 
-  it('shows all 13 keys on a phone', TEST, async () => {
+  it('shows all 14 keys on a phone', TEST, async () => {
     const mobile = await openMobile();
     const ids = await mobile.page.locator('.extra-keys .extra-key').evaluateAll((nodes) => nodes.map((n) => n.dataset.key));
     assert.deepEqual(ids, KEY_IDS);
@@ -245,6 +246,21 @@ describe('extra keys bar', () => {
     await page.keyboard.type('g');
     await waitFor('a plain g', async () => (await lines(page, panel)).some((l) => l.startsWith('^G^Gg')));
     await page.keyboard.press('Enter');
+    await endCat(page, panel);
+    assert.deepEqual(page.__errors, []);
+  });
+
+  it('Paste types the clipboard text into the terminal, keeps the focus and leaves Ctrl armed', TEST, async () => {
+    const { page, panel } = await openMobile();
+    await startCat(page, panel);
+    await ui.writeClipboard(page, 'pasted-from-bar-42');
+    await tap(page, 'ctrl');
+    await tap(page, 'paste');
+    await waitFor('the pasted text', async () => (await lines(page, panel)).some((l) => l.includes('pasted-from-bar-42')));
+    assert.equal(await key(page, 'ctrl').getAttribute('aria-pressed'), 'true', 'Ctrl is still armed');
+    assert.ok((await key(page, 'ctrl').getAttribute('class')).includes('is-armed'));
+    assert.equal(await focusInTerminal(page), true, 'the terminal keeps the focus');
+    await tap(page, 'ctrl');
     await endCat(page, panel);
     assert.deepEqual(page.__errors, []);
   });

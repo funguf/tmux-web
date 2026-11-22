@@ -616,10 +616,13 @@ Required behaviour:
     multi-touch, the desktop wheel and mouse are untouched, and the tmux `mouse` option stays off.
 16b. **Extra keys bar** (`extra-keys.js`, `viewport-fit.js`): `div.extra-keys`
     (`data-testid="extra-keys"`, `role="toolbar"`) is the last child of `#app`, in flow below
-    `#workspace-wrap`. Buttons (`extra-key-<id>`, `data-key=<id>`): esc, tab, ctrl, alt, left, down,
+    `#workspace-wrap`. Buttons (`extra-key-<id>`, `data-key=<id>`): paste, esc, tab, ctrl, alt, left, down,
     up, right, pipe, slash, dash, tilde, ctrlc; the row scrolls horizontally. Buttons never take focus
     (`pointerdown` is `preventDefault`ed) and act on `click` by calling `term.input(data, true)` on
-    the active panel's terminal, so bytes take the normal `term.onData` path; arrows use `ESC O x`
+    the active panel's terminal (Paste instead calls the panel's `pasteFromClipboard()` straight
+    from the click, so the clipboard read stays inside the user gesture; it leaves Ctrl/Alt
+    unchanged; without clipboard access on a touch screen the toast does not advise Ctrl+V), so bytes take the normal `term.onData` path;
+    arrows use `ESC O x`
     in application-cursor mode. Ctrl/Alt are sticky: one tap arms the next key (`is-armed`,
     `aria-pressed`), a second tap within 350 ms locks (`is-locked`), a later tap clears. Typed
     single characters pass through `ExtraKeys.transform()` (Ctrl: control codes; Alt: `ESC` prefix);

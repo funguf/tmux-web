@@ -1,5 +1,5 @@
 /**
- * On-screen extra keys for phones: Esc, Tab, Ctrl, Alt, arrows and a few symbols that the soft
+ * On-screen extra keys for phones: Paste, Esc, Tab, Ctrl, Alt, arrows and a few symbols that the soft
  * keyboard lacks. Keys are sent through xterm as if typed (`term.input`), so they take the same
  * `term.onData` path as real typing. Ctrl and Alt are sticky for the next key, which may also
  * come from the soft keyboard: terminal-panel.js passes its typed data through `transform()`.
@@ -14,6 +14,7 @@ const DOUBLE_TAP_MS = 350;
 
 /** id, label (also the aria-label) and what it does. */
 const KEYS = [
+  { id: 'paste', label: 'Paste', paste: true },
   { id: 'esc', label: 'Esc', data: '\x1b' },
   { id: 'tab', label: 'Tab', data: '\t' },
   { id: 'ctrl', label: 'Ctrl', modifier: 'ctrl' },
@@ -210,6 +211,15 @@ export class ExtraKeys extends EventHub {
     }
     const target = this.#target();
     if (!target) return;
+    if (key.paste) {
+      // Called straight from the click handler: the first await inside is the clipboard read, so
+      // it still counts as a user gesture (Safari requires that and shows its own Paste bubble).
+      const active = document.activeElement;
+      const refocus = active === target.term.textarea || !active || active === document.body;
+      void target.pasteFromClipboard();
+      if (refocus) target.focus();
+      return;
+    }
     const term = target.term;
     const textarea = term.textarea;
     const active = document.activeElement;

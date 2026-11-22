@@ -43,6 +43,11 @@ function binaryStringToBytes(text) {
   return bytes;
 }
 
+/** Whether this device has any touch input (the Ctrl+V advice does not help there). */
+function isTouchScreen() {
+  return Boolean(window.matchMedia?.('(any-pointer: coarse)').matches);
+}
+
 export class TerminalPanel {
   #attention = false;
 
@@ -251,12 +256,16 @@ export class TerminalPanel {
   /** Paste clipboard text (context menu); falls back to a hint when the API is unavailable. */
   async pasteFromClipboard() {
     if (!canReadClipboard()) {
-      toast.info('Clipboard access is not available here: use Ctrl+V to paste');
+      toast.info(
+        isTouchScreen() ? 'Clipboard access is not available here' : 'Clipboard access is not available here: use Ctrl+V to paste',
+      );
       return;
     }
     const text = await readClipboardText();
     if (text === null) {
-      toast.info('The browser blocked clipboard access: use Ctrl+V to paste');
+      toast.info(
+        isTouchScreen() ? 'The browser blocked clipboard access' : 'The browser blocked clipboard access: use Ctrl+V to paste',
+      );
       return;
     }
     if (text) this.term?.paste(text);
