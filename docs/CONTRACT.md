@@ -599,7 +599,15 @@ Required behaviour:
     meanwhile is sent after the response, with the new version. On 409 `stale` (another page
     saved first) the stale layout is never resent: the page loads `/api/layout`, applies it as
     on startup (saving suspended meanwhile) and shows "Layout was changed on another page —
-    loaded the latest." The server compares `base_version` and writes under one lock, so of
+    loaded the latest." The tracked version only moves forward (a late PUT response never
+    lowers it); only an explicit load sets it to the loaded document's version. Saves are
+    dropped until the startup load has been applied, and a save requested after a 409 recovery
+    has applied the latest layout runs normally. PUTs whose body is under about 60 000 bytes
+    always use `keepalive`, so one in flight survives the page unloading. A `pagehide` flush
+    while a PUT is in flight sends the latest layout at once as a keepalive PUT with
+    `base_version` = tracked version + 1 (it assumes the one in flight succeeds; if not, or if
+    it arrives first, the server answers 409 and nothing is stored); a layout too large for
+    keepalive waits for the response instead and may be lost on unload. The server compares `base_version` and writes under one lock, so of
     two puts on the same version exactly one wins.
 15. **Empty state** (`empty-state`) when there are no panels: session list (click to open),
     New session, Open all; while tmux is not running also **Start tmux**

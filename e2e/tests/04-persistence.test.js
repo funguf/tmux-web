@@ -203,4 +203,83 @@ describe('layout persistence', () => {
       await second.context.close().catch(() => {});
     }
   });
+
+  /** Hold the response of the first PUT /api/layout (the server has stored it) until `release()`. */
+  async function holdFirstPut(page) {
+    let release;
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    let armed = false;
+    let held = false;
+    await page.route('**/api/layout', async (route) => {
+      if (route.request().method() !== 'PUT' || !armed || held) return route.continue().catch(() => {});
+      held = true;
+      try {
+        const response = await route.fetch();
+        await gate;
+        await route.fulfill({ response });
+      } catch {
+        // the page went away while the response was held
+      }
+    });
+    return { arm: () => (armed = true), release, isHeld: () => held };
+  }
+
+  it('a slow PUT response does not move the tracked version back after [Load]', TEST, async () => {
+    const { env } = ctx;
+    const page = await env.freshPage();
+    await ui.addPanel(page, 'pe-a');
+    await waitFor('the first panel to be saved', async () => (await env.savedLayout()).version >= 1, { timeout: 10_000 });
+    const hold = await holdFirstPut(page);
+    hold.arm();
+    await page.getByTestId('add-panel-btn').click();
+    await ui.pickerItem(page, 'pe-c').click();
+    await waitFor('the PUT to reach the server and be held', async () => hold.isHeld() && Object.keys((await env.savedLayout()).layout?.dockview?.panels ?? {}).length === 2, { timeout: 10_000 });
+
+    // Another client saves meanwhile; this page offers [Load] and the user takes it.
+    const other = await env.putLayout((await env.savedLayout()).layout, 'e2e-other');
+    assert.equal(other.status, 200);
+    const newest = other.json.version;
+    const loaded = page.waitForResponse((response) => response.url().endsWith('/api/layout') && response.request().method() === 'GET');
+    await page.getByTestId('toast-load-layout').click();
+    await loaded;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    // Now the old response arrives. It must not move the tracked version back.
+    hold.release();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await page.getByTestId('add-panel-btn').click();
+    await ui.pickerItem(page, 'pe-b').click();
+    await waitFor('the next change to be saved on the newest version', async () => (await env.savedLayout()).version === newest + 1, { timeout: 10_000 });
+    assert.ok(!(await ui.toasts(page)).some((text) => /changed on another page/i.test(text)), 'no stale refusal');
+    assert.equal(Object.keys((await env.savedLayout()).layout.dockview.panels).length, 3);
+  });
+
+  it('a change made right before the page goes away is saved even while a PUT is in flight', TEST, async () => {
+    const { env } = ctx;
+    const page = await env.freshPage();
+    await ui.addPanel(page, 'pe-a');
+    await waitFor('the first panel to be saved', async () => (await env.savedLayout()).version >= 1, { timeout: 10_000 });
+    const before = (await env.savedLayout()).version;
+    const hold = await holdFirstPut(page);
+    hold.arm();
+    await page.getByTestId('add-panel-btn').click();
+    await ui.pickerItem(page, 'pe-c').click();
+    await waitFor('the PUT to reach the server and be held', async () => hold.isHeld() && (await env.savedLayout()).version === before + 1, { timeout: 10_000 });
+
+    // A second change, then away at once: the first response never arrives.
+    await page.getByTestId('add-panel-btn').click();
+    await ui.pickerItem(page, 'pe-b').click();
+    await page.goto('about:blank');
+    await waitFor(
+      'the page-hide flush to save the second change',
+      async () => {
+        const saved = await env.savedLayout();
+        return saved.version === before + 2 && Object.keys(saved.layout?.dockview?.panels ?? {}).length === 3;
+      },
+      { timeout: 10_000 },
+    );
+    hold.release();
+  });
 });
