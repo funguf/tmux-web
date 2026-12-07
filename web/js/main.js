@@ -157,6 +157,7 @@ async function restoreLayout() {
     return;
   }
   await withoutSaving(() => applyLayoutDocument(result?.layout, undefined));
+  persistence.enable();
 }
 
 /** The initial layout request failed: keep trying, and only then allow saving. */
@@ -170,6 +171,7 @@ function retryLayoutLoad(attempt) {
       await nextFrames(3);
       persistence.markSaved();
       persistence.resume();
+      persistence.enable();
     } catch {
       retryLayoutLoad(attempt + 1);
     }
