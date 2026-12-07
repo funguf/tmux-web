@@ -14,9 +14,8 @@
  * stale handler (setStaleHandler) loads and applies the latest one. At most one PUT is in
  * flight; a save requested meanwhile is sent once the response (and so the new version)
  * is known. Small PUTs always use keepalive, so a PUT in flight survives the page unloading;
- * a pagehide flush while one is in flight sends the latest layout at once, as a keepalive PUT
- * on version + 1 (it assumes the in-flight one succeeds; if not, the server answers 409 and
- * nothing is lost that was not already lost). Saves wait until the startup load is applied
+ * a flush while a PUT is in flight is queued: if the page unloads first that change is lost
+ * (the in-flight keepalive PUT still completes). Saves wait until the startup load is applied
  * (enable()), and the tracked version only moves forward except through load().
  *
  * Events: "prefs" (prefs, changedKey), "saved" (version).
@@ -70,8 +69,6 @@ export class LayoutPersistence extends EventHub {
     this.putting = false;
     /** serialisation carried by the PUT in flight */
     this.inflightText = null;
-    /** the optimistic keepalive PUT of a flush made while another was in flight, or null */
-    this.optimistic = null;
     /** the version of the document `lastSaved` stands for */
     this.savedVersion = 0;
     /** false until the startup load has been applied (enable()); saves are dropped before */
@@ -178,8 +175,7 @@ export class LayoutPersistence extends EventHub {
 
   /**
    * Save now unless the serialised layout equals the last saved one. With a PUT already in
-   * flight the request is queued (resolves to false) and runs when that PUT has answered;
-   * a flush (`keepalive`) also sends at once, see #sendOptimistic.
+   * flight the request is queued (resolves to false) and runs when that PUT has answered.
    * @returns {Promise<boolean>} true when a PUT succeeded
    */
   async save({ keepalive = false } = {}) {
@@ -197,7 +193,6 @@ export class LayoutPersistence extends EventHub {
     if (this.putting) {
       if (text === this.inflightText) return false;
       this.queued = { keepalive: keepalive || (this.queued?.keepalive ?? false) };
-      if (keepalive) this.#sendOptimistic(doc, text);
       return false;
     }
     if (text === this.lastSaved) return false;
@@ -241,25 +236,7 @@ export class LayoutPersistence extends EventHub {
   }
 
   async #runQueued(queued) {
-    // A flush's optimistic PUT may still be on its way: let it settle so its version is known.
-    if (this.optimistic) await this.optimistic;
     await this.save(queued);
-  }
-
-  /**
-   * A flush while a PUT is in flight (the page may be going away): send the latest layout now,
-   * as keepalive, on version + 1, assuming the PUT in flight succeeds. If it does not (or it
-   * arrives second), the server answers 409 and the queued save runs normally afterwards.
-   */
-  #sendOptimistic(doc, text) {
-    if (this.optimistic || !smallEnough(text)) return;
-    this.optimistic = this.api
-      .putLayout(doc, this.clientId, this.version + 1, { keepalive: true })
-      .then((result) => this.#saved(text, result))
-      .catch(() => {})
-      .finally(() => {
-        this.optimistic = null;
-      });
   }
 
   /**

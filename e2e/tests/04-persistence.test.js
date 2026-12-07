@@ -256,30 +256,35 @@ describe('layout persistence', () => {
     assert.equal(Object.keys((await env.savedLayout()).layout.dockview.panels).length, 3);
   });
 
-  it('a change made right before the page goes away is saved even while a PUT is in flight', TEST, async () => {
+  it('a page that goes away with a PUT in flight never overwrites what another client saved', TEST, async () => {
     const { env } = ctx;
     const page = await env.freshPage();
     await ui.addPanel(page, 'pe-a');
-    await waitFor('the first panel to be saved', async () => (await env.savedLayout()).version >= 1, { timeout: 10_000 });
-    const before = (await env.savedLayout()).version;
+    await waitFor('the first panel to be saved', async () => Object.keys((await env.savedLayout()).layout?.dockview?.panels ?? {}).length === 1, { timeout: 10_000 });
     const hold = await holdFirstPut(page);
     hold.arm();
+    const base = (await env.savedLayout()).version;
+
+    // Another client saves first (a layout with the panel closed).
+    const current = (await env.savedLayout()).layout;
+    const theirs = { ...current, dockview: { ...current.dockview, panels: {} } };
+    const other = await env.putLayout(theirs, 'e2e-other');
+    assert.equal(other.status, 200);
+    assert.equal(other.json.version, base + 1);
+
+    // This page, still on the old version, makes a change (its PUT is held in flight), then
+    // changes again and goes away at once.
     await page.getByTestId('add-panel-btn').click();
     await ui.pickerItem(page, 'pe-c').click();
-    await waitFor('the PUT to reach the server and be held', async () => hold.isHeld() && (await env.savedLayout()).version === before + 1, { timeout: 10_000 });
-
-    // A second change, then away at once: the first response never arrives.
+    await waitFor('the PUT to be in flight', async () => hold.isHeld(), { timeout: 10_000 });
     await page.getByTestId('add-panel-btn').click();
     await ui.pickerItem(page, 'pe-b').click();
     await page.goto('about:blank');
-    await waitFor(
-      'the page-hide flush to save the second change',
-      async () => {
-        const saved = await env.savedLayout();
-        return saved.version === before + 2 && Object.keys(saved.layout?.dockview?.panels ?? {}).length === 3;
-      },
-      { timeout: 10_000 },
-    );
     hold.release();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    const saved = await env.savedLayout();
+    assert.equal(saved.version, base + 1, 'nothing was stored after the other client saved');
+    assert.deepEqual(saved.layout.dockview.panels, {}, "the other client's layout is intact");
   });
 });
