@@ -346,7 +346,7 @@ behaviour is frozen by §7 and §8.
 | `POST /api/sessions/wake` | `{"name":s}` | 200 `{"woken":n}` | 400 `invalid_name`, 404 `not_found`, 409 `not_snoozed` / `pane_missing` / `pane_busy` (all checked before anything is typed), 503 `no_server` |
 | `POST /api/sessions/scroll` | `{"name":s,"lines":n}` (`n` < 0 = earlier output, > 0 = later; integer, 1 ≤ \|n\| ≤ 1000) | 200 `{"in_mode":bool,"scroll_position":n}` | 400 `invalid_name`, 400 `invalid_lines`, 404 `not_found`, 503 `no_server` |
 | `GET /api/layout` | — | `{"version":u64,"updated_at":ms\|null,"layout":any\|null}` | — |
-| `PUT /api/layout` | `{"layout":any,"client_id":s}` | 200 `{"version":u64,"updated_at":ms}` | 413 `too_large` (> 2 MiB) |
+| `PUT /api/layout` | `{"layout":any,"client_id":s,"base_version":u64}` (`base_version`: the version the page last loaded or saved; required) | 200 `{"version":u64,"updated_at":ms}` | 400 `bad_request` (missing `base_version`), 409 `stale` (`base_version` is not the stored `version`: nothing is written or announced; the body also carries `"version"`, the current one), 413 `too_large` (> 2 MiB) |
 | `POST /api/upload` | raw bytes of any file, optional `?name=<file name>` | 201 `{"path":abs,"bytes":n,"mime":s}` | 400 `empty`, 413 `too_large` |
 | `POST /api/server/start` | — | 200 `{"started":false}` (tmux runs), `{"started":true,"session":s}` (created `--default-session`, a plain login shell); one start at a time | 500 `tmux_error` |
 
@@ -365,7 +365,7 @@ Server → client JSON text frames, `type` first:
 
 - `{"type":"status", …TmuxStatus fields}` — on connect, then whenever `running`, the server
   identity, the session list (ignoring `activity`) or a `claude_panes` or `snoozed` count changes.
-- `{"type":"layout","version":u64,"client_id":s}` — after every successful `PUT /api/layout`.
+- `{"type":"layout","version":u64,"client_id":s}` — after every successful `PUT /api/layout` (not after a refused, `stale` one).
 
 Client → server frames are ignored. The server pings every 30 s. A lagging subscriber is
 re-sent the full `status` frame.
@@ -596,7 +596,14 @@ Required behaviour:
     change and prefs change; flush with `fetch(…, {keepalive: true})` on `pagehide`. On startup
     load `/api/layout` and `fromJSON` it (try/catch → empty layout + toast), then re-maximise
     `maximizedPanelId`. A `layout` event from another `client_id` shows a toast with [Load];
-    never auto-apply (no save loops).
+    never auto-apply (no save loops). The page tracks the server `version` (from every
+    `GET /api/layout`, including [Load], and every successful PUT) and sends it as `base_version`
+    on every PUT, the `pagehide` flush included. At most one PUT is in flight; a save requested
+    meanwhile is sent after the response, with the new version. On 409 `stale` (another page
+    saved first) the stale layout is never resent: the page loads `/api/layout`, applies it as
+    on startup (saving suspended meanwhile) and shows "Layout was changed on another page —
+    loaded the latest." The server compares `base_version` and writes under one lock, so of
+    two puts on the same version exactly one wins.
 15. **Empty state** (`empty-state`) when there are no panels: session list (click to open),
     New session, Open all; while tmux is not running also **Start tmux**
     (`empty-start-tmux`, calls `POST /api/server/start`).

@@ -143,7 +143,7 @@ describe('top bar, paste, layouts that cannot be restored, empty state, toasts',
     const { env } = ctx;
     const base = env.tmux.sessions()[0];
     const broken = { schema: 1, dockview: { grid: { root: { type: 'branch', data: 'not a tree' }, width: 10, height: 10, orientation: 'HORIZONTAL' }, panels: { 'p-x': { id: 'p-x', contentComponent: 'terminal', title: 'x' } } }, maximizedPanelId: null, prefs: {} };
-    await env.api('PUT', '/api/layout', { layout: broken, client_id: 'e2e-broken' });
+    await env.putLayout(broken, 'e2e-broken');
     const page = await env.freshPage({ resetLayout: false });
     await waitFor('the error toast', async () => (await ui.toasts(page)).some((text) => /could not be restored/i.test(text)));
     assert.deepEqual(await ui.panels(page), [], 'starts empty');
@@ -157,7 +157,7 @@ describe('top bar, paste, layouts that cannot be restored, empty state, toasts',
 
     // An unknown schema version is refused the same way.
     await env.closePage();
-    await env.api('PUT', '/api/layout', { layout: { schema: 99, dockview: {}, maximizedPanelId: null }, client_id: 'e2e-future' });
+    await env.putLayout({ schema: 99, dockview: {}, maximizedPanelId: null }, 'e2e-future');
     const second = await env.freshPage({ resetLayout: false });
     await waitFor('the format toast', async () => (await ui.toasts(second)).some((text) => /unknown format/i.test(text)));
     assert.deepEqual(await ui.panels(second), []);

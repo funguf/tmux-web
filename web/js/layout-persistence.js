@@ -8,6 +8,13 @@
  * fetch(..., {keepalive: true}). Layout events from other clients are never applied
  * here; the app only offers a [Load] toast.
  *
+ * The server keeps one layout document with a version. Every PUT carries the version this
+ * page last loaded or saved (base_version); when another page saved in between, the server
+ * answers 409 "stale" and stores nothing. The stale layout is then never resent: the app's
+ * stale handler (setStaleHandler) loads and applies the latest one. At most one PUT is in
+ * flight; a save requested meanwhile is sent once the response (and so the new version)
+ * is known.
+ *
  * Events: "prefs" (prefs, changedKey), "saved" (version).
  */
 import { EventHub } from './emitter.js';
@@ -53,7 +60,12 @@ export class LayoutPersistence extends EventHub {
     this.timer = null;
     this.retryTimer = null;
     this.suspended = 0;
-    this.inflightText = null;
+    /** true while a PUT is in flight */
+    this.putting = false;
+    /** a save was requested while a PUT was in flight: {keepalive} */
+    this.queued = null;
+    /** @type {(() => Promise<void>) | null} loads and applies the latest layout after a 409 */
+    this.staleHandler = null;
     this.failing = false;
   }
 
@@ -62,7 +74,12 @@ export class LayoutPersistence extends EventHub {
     this.snapshotProvider = fn;
   }
 
-  /** GET /api/layout. Resolves to {version, updated_at, layout}. */
+  /** Provide the function that loads and applies the latest layout when a save is refused as stale. */
+  setStaleHandler(fn) {
+    this.staleHandler = fn;
+  }
+
+  /** GET /api/layout (and adopt its version as the base of later saves). Resolves to {version, updated_at, layout}. */
   async load() {
     const result = await this.api.getLayout();
     this.version = result?.version ?? 0;
@@ -131,12 +148,17 @@ export class LayoutPersistence extends EventHub {
   }
 
   /**
-   * Save now unless the serialised layout equals the last saved one.
+   * Save now unless the serialised layout equals the last saved one. With a PUT already in
+   * flight the request is queued (resolves to false) and runs when that PUT has answered.
    * @returns {Promise<boolean>} true when a PUT succeeded
    */
   async save({ keepalive = false } = {}) {
     this.#clearTimer();
     if (this.suspended > 0 || !this.snapshotProvider) return false;
+    if (this.putting) {
+      this.queued = { keepalive: keepalive || (this.queued?.keepalive ?? false) };
+      return false;
+    }
     let doc;
     let text;
     try {
@@ -146,23 +168,48 @@ export class LayoutPersistence extends EventHub {
       console.error('tmux-web: cannot serialise layout', err);
       return false;
     }
-    if (text === this.lastSaved || text === this.inflightText) return false;
-    this.inflightText = text;
+    if (text === this.lastSaved) return false;
+    this.putting = true;
+    let stale = false;
     try {
-      const result = await this.api.putLayout(doc, this.clientId, { keepalive });
+      const result = await this.api.putLayout(doc, this.clientId, this.version, { keepalive });
       this.lastSaved = text;
       this.version = result?.version ?? this.version;
       this.failing = false;
       this.emit('saved', this.version);
       return true;
     } catch (err) {
+      if (err?.status === 409 && err.code === 'stale') {
+        stale = true;
+        return false;
+      }
       this.#reportFailure(err);
       // A client error (too large, bad request, auth) will not fix itself: wait for the next change.
       const clientError = err?.status >= 400 && err.status < 500;
       if (!clientError) this.#scheduleRetry();
       return false;
     } finally {
-      if (this.inflightText === text) this.inflightText = null;
+      this.putting = false;
+      const queued = this.queued;
+      this.queued = null;
+      if (stale) void this.#recoverFromStale();
+      else if (queued) void this.save(queued);
+    }
+  }
+
+  /** Another page saved first: drop our layout and take the latest (never resend the stale one). */
+  async #recoverFromStale() {
+    this.#clearTimer();
+    if (!this.staleHandler) return;
+    this.putting = true; // hold off saves until the latest layout is applied
+    try {
+      await this.staleHandler();
+    } catch (err) {
+      console.error('tmux-web: cannot load the latest layout', err);
+      toast.error(`Could not load the latest layout: ${errorMessage(err)}`);
+    } finally {
+      this.putting = false;
+      this.queued = null;
     }
   }
 

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { before, describe, it } from 'node:test';
 import * as ui from '../lib/app.js';
+import { newContext } from '../lib/browser.js';
 import { TEST, useEnv } from '../lib/suite.js';
 import { waitFor } from '../lib/wait.js';
 
@@ -165,5 +166,41 @@ describe('layout persistence', () => {
     assert.equal(await page.getByTestId('font-size-value').textContent(), '15');
     assert.equal(await page.getByTestId('copy-on-select-toggle').isChecked(), false);
     assert.deepEqual(page.__errors, []);
+  });
+
+  it('a stale page does not bring back a panel that was closed on another page', TEST, async () => {
+    const { env } = ctx;
+    const pageA = await env.freshPage();
+    await ui.addPanel(pageA, 'pe-a');
+    await ui.addPanel(pageA, 'pe-c');
+    const panelCount = async () => Object.keys((await env.savedLayout()).layout?.dockview?.panels ?? {}).length;
+    await waitFor('both panels to be saved', async () => (await panelCount()) === 2, { timeout: 10_000 });
+
+    // Page B loads the same layout, closes pe-c and saves.
+    const second = await newContext(env.browser);
+    try {
+      const pageB = second.page;
+      await env.openApp(pageB);
+      await ui.waitForPanel(pageB, 'pe-c', { connected: false });
+      await ui.tabFor(pageB, 'pe-c').getByTestId('tab-close').click();
+      await waitFor('the close to be saved', async () => (await panelCount()) === 1, { timeout: 10_000 });
+      const afterClose = (await env.savedLayout()).version;
+
+      // Page A is stale: its next change is refused, it loads the latest and pe-c stays closed.
+      await pageA.getByTestId('add-panel-btn').click();
+      await ui.pickerItem(pageA, 'pe-b').click();
+      await waitFor('the stale notice', async () => (await ui.toasts(pageA)).some((text) => /changed on another page/i.test(text)), { timeout: 10_000 });
+      await waitFor('page A to show the latest layout', async () => (await ui.panels(pageA)).map((panel) => panel.session).sort().join() === 'pe-a');
+      const saved = await env.savedLayout();
+      assert.equal(saved.version, afterClose, 'the stale save wrote nothing');
+      assert.deepEqual(Object.values(saved.layout.dockview.panels).map((panel) => panel.params.session), ['pe-a']);
+
+      // A is in step again: its next change is saved, on top of the latest version.
+      await ui.addPanel(pageA, 'pe-b');
+      await waitFor('the next change to be saved', async () => (await env.savedLayout()).version > afterClose, { timeout: 10_000 });
+      assert.deepEqual((await ui.panels(pageA)).map((panel) => panel.session).sort(), ['pe-a', 'pe-b']);
+    } finally {
+      await second.context.close().catch(() => {});
+    }
   });
 });

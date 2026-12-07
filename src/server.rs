@@ -70,6 +70,8 @@ pub struct ApiError {
     status: StatusCode,
     code: &'static str,
     message: String,
+    /// One more field in the JSON body (e.g. the current layout `version` of a `stale` put).
+    extra: Option<(&'static str, Value)>,
 }
 
 impl ApiError {
@@ -78,7 +80,13 @@ impl ApiError {
             status,
             code,
             message: message.into(),
+            extra: None,
         }
+    }
+
+    fn with_field(mut self, key: &'static str, value: impl Into<Value>) -> Self {
+        self.extra = Some((key, value.into()));
+        self
     }
 
     fn bad_request(message: impl Into<String>) -> Self {
@@ -123,7 +131,11 @@ impl From<crate::monitor::BlockingError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        json_error(self.status, self.code, &self.message)
+        let mut body = json!({"error": self.code, "message": self.message});
+        if let (Some((key, value)), Some(map)) = (self.extra, body.as_object_mut()) {
+            map.insert(key.to_string(), value);
+        }
+        (self.status, Json(body)).into_response()
     }
 }
 
@@ -815,13 +827,16 @@ async fn get_layout(State(app): State<AppState>) -> Json<crate::layout::LayoutDo
 struct PutLayout {
     layout: Value,
     client_id: String,
+    /// The layout version this page last loaded or saved; a put on any other version is `stale`.
+    base_version: u64,
 }
 
 async fn put_layout(State(app): State<AppState>, request: Request) -> ApiResult<Json<Value>> {
     let body: PutLayout = json_body(request).await?;
     let store = Arc::clone(&app.layout);
     let layout = body.layout;
-    let doc = blocking(move || store.put(layout))
+    let base_version = body.base_version;
+    let doc = blocking(move || store.put(layout, base_version))
         .await?
         .map_err(|err| match err {
             LayoutError::TooLarge => ApiError::new(
@@ -829,6 +844,12 @@ async fn put_layout(State(app): State<AppState>, request: Request) -> ApiResult<
                 "too_large",
                 "the layout is larger than 2 MiB",
             ),
+            LayoutError::Stale { current } => ApiError::new(
+                StatusCode::CONFLICT,
+                "stale",
+                "the layout was changed by another page; load the latest and apply your change again",
+            )
+            .with_field("version", current),
             LayoutError::Io(err) => ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "io_error",
@@ -1999,8 +2020,8 @@ mod tests {
 
     // ---- layout --------------------------------------------------------------------------------
 
-    fn put_layout_request(layout: Value, client: &str) -> Value {
-        json!({"layout": layout, "client_id": client})
+    fn put_layout_request(layout: Value, client: &str, base_version: u64) -> Value {
+        json!({"layout": layout, "client_id": client, "base_version": base_version})
     }
 
     #[tokio::test]
@@ -2012,7 +2033,7 @@ mod tests {
             json!({"version": 0, "updated_at": null, "layout": null})
         );
 
-        let put = |layout, client| {
+        let put = |layout, client, base| {
             let h = &h;
             async move {
                 send(
@@ -2020,17 +2041,21 @@ mod tests {
                     Method::PUT,
                     "/api/layout",
                     &[("x-tmux-web", "1")],
-                    put_layout_request(layout, client).to_string().into_bytes(),
+                    put_layout_request(layout, client, base)
+                        .to_string()
+                        .into_bytes(),
                 )
                 .await
             }
         };
-        let first = put(json!({"schema": 1, "n": 1}), "client-a").await;
+        let first = put(json!({"schema": 1, "n": 1}), "client-a", 0).await;
         assert_eq!(first.status, StatusCode::OK);
         let first = first.json();
         assert_eq!(first["version"], 1);
         assert!(first["updated_at"].as_i64().unwrap() > 0);
-        let second = put(json!({"schema": 1, "n": 2}), "client-b").await.json();
+        let second = put(json!({"schema": 1, "n": 2}), "client-b", 1)
+            .await
+            .json();
         assert_eq!(second["version"], 2);
 
         let stored = get_json(&h, "/api/layout").await.json();
@@ -2048,7 +2073,7 @@ mod tests {
             Method::PUT,
             "/api/layout",
             &[("x-tmux-web", "1")],
-            put_layout_request(json!({"a": 1}), "me")
+            put_layout_request(json!({"a": 1}), "me", 0)
                 .to_string()
                 .into_bytes(),
         )
@@ -2064,7 +2089,7 @@ mod tests {
     #[tokio::test]
     async fn an_oversize_layout_is_413_and_a_malformed_one_400() {
         let h = harness();
-        let huge = put_layout_request(json!({"blob": "x".repeat(3 * 1024 * 1024)}), "c");
+        let huge = put_layout_request(json!({"blob": "x".repeat(3 * 1024 * 1024)}), "c", 0);
         let reply = send(
             &h,
             Method::PUT,
@@ -2084,7 +2109,7 @@ mod tests {
         );
 
         // A layout whose request still fits under the 2 MiB body limit is accepted.
-        let large = put_layout_request(json!({"blob": "x".repeat(MAX_JSON_BODY - 100)}), "c");
+        let large = put_layout_request(json!({"blob": "x".repeat(MAX_JSON_BODY - 100)}), "c", 0);
         let large = large.to_string().into_bytes();
         assert!(large.len() < MAX_JSON_BODY);
         let reply = send(
@@ -2097,12 +2122,13 @@ mod tests {
         .await;
         assert_eq!(reply.status, StatusCode::OK);
         // One byte over the body limit is not.
-        let envelope = put_layout_request(json!({"blob": ""}), "c")
+        let envelope = put_layout_request(json!({"blob": ""}), "c", 0)
             .to_string()
             .len();
         let over = put_layout_request(
             json!({"blob": "x".repeat(MAX_JSON_BODY - envelope + 1)}),
             "c",
+            0,
         );
         let over = over.to_string().into_bytes();
         assert_eq!(over.len(), MAX_JSON_BODY + 1);
@@ -2115,7 +2141,11 @@ mod tests {
         for bad in [
             json!({"layout": {}}),
             json!({"client_id": "c"}),
-            json!({"layout": {}, "client_id": 5}),
+            json!({"layout": {}, "client_id": 5, "base_version": 0}),
+            // base_version is required, and must be a version number.
+            json!({"layout": {}, "client_id": "c"}),
+            json!({"layout": {}, "client_id": "c", "base_version": "1"}),
+            json!({"layout": {}, "client_id": "c", "base_version": -1}),
         ] {
             let reply = send(
                 &h,
@@ -2131,6 +2161,55 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_stale_layout_put_is_409_and_neither_stored_nor_announced() {
+        let h = harness();
+        let put = |layout: Value, base: u64| {
+            let h = &h;
+            async move {
+                send(
+                    h,
+                    Method::PUT,
+                    "/api/layout",
+                    &[("x-tmux-web", "1")],
+                    put_layout_request(layout, "c", base)
+                        .to_string()
+                        .into_bytes(),
+                )
+                .await
+            }
+        };
+        assert_eq!(put(json!({"n": 1}), 0).await.status, StatusCode::OK);
+        let mut sub = h.state.monitor.subscribe();
+
+        let stale = put(json!({"n": "stale"}), 0).await;
+        assert_eq!(
+            (stale.status, error_code(&stale).as_str()),
+            (StatusCode::CONFLICT, "stale")
+        );
+        assert_eq!(
+            stale.json()["version"],
+            1,
+            "the body names the current version"
+        );
+        assert!(stale.json()["message"].as_str().is_some());
+        assert!(
+            sub.events.try_recv().is_err(),
+            "a refused put is not announced"
+        );
+        let stored = get_json(&h, "/api/layout").await.json();
+        assert_eq!(
+            (stored["version"].clone(), stored["layout"].clone()),
+            (json!(1), json!({"n": 1}))
+        );
+
+        // The matching base is accepted and announced.
+        let ok = put(json!({"n": 2}), 1).await;
+        assert_eq!(ok.status, StatusCode::OK);
+        assert_eq!(ok.json()["version"], 2);
+        assert!(sub.events.try_recv().is_ok());
     }
 
     // ---- upload --------------------------------------------------------------------------------

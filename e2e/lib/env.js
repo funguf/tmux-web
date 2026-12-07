@@ -146,9 +146,15 @@ export class Env {
     return { status: response.status, json, text };
   }
 
+  /** Store a layout document the way a page that has just loaded the current one would. */
+  async putLayout(layout, clientId) {
+    const { version } = await this.savedLayout();
+    return this.api('PUT', '/api/layout', { layout, client_id: clientId, base_version: version });
+  }
+
   /** Forget the saved layout (call with no page open). */
   async resetLayout() {
-    const reply = await this.api('PUT', '/api/layout', { layout: null, client_id: 'e2e-reset' });
+    const reply = await this.putLayout(null, 'e2e-reset');
     if (reply.status !== 200) throw new Error(`could not reset the layout: ${reply.status} ${reply.text}`);
   }
 
