@@ -198,6 +198,16 @@ async function loadRemoteLayout() {
   await withoutSaving(() => applyLayoutDocument(result.layout, { reuse: true }));
 }
 
+/**
+ * A save was refused because another page saved first. Take the latest layout instead of
+ * resending ours (same way startup applies it; saving is suspended meanwhile), and say so.
+ */
+persistence.setStaleHandler(async () => {
+  const result = await persistence.load();
+  if (result?.layout) await withoutSaving(() => applyLayoutDocument(result.layout, { reuse: true }));
+  toast.info('Layout was changed on another page \u2014 loaded the latest.');
+});
+
 window.addEventListener('pagehide', () => persistence.flush());
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') persistence.flush();

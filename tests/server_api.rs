@@ -810,7 +810,7 @@ async fn the_events_stream_sends_status_on_connect_and_then_changes() {
         .send_json(
             "PUT",
             "/api/layout",
-            &json!({"layout": {"panels": []}, "client_id": "tab-7"}),
+            &json!({"layout": {"panels": []}, "client_id": "tab-7", "base_version": 0}),
         )
         .await;
     assert_eq!(saved.status, 200);
@@ -1628,7 +1628,7 @@ async fn the_layout_survives_a_restart_and_versions_keep_counting() {
         .send_json(
             "PUT",
             "/api/layout",
-            &json!({"layout": layout, "client_id": "tab-1"}),
+            &json!({"layout": layout, "client_id": "tab-1", "base_version": 0}),
         )
         .await;
     assert_eq!(saved.status, 200, "{}", saved.text());
@@ -1660,7 +1660,7 @@ async fn the_layout_survives_a_restart_and_versions_keep_counting() {
         .send_json(
             "PUT",
             "/api/layout",
-            &json!({"layout": {"second": true}, "client_id": "tab-2"}),
+            &json!({"layout": {"second": true}, "client_id": "tab-2", "base_version": 1}),
         )
         .await;
     assert_eq!(again.json()["version"], 2);
@@ -1671,7 +1671,7 @@ async fn an_oversize_layout_is_413_and_malformed_requests_are_400() {
     let tmux = Tmux::new();
     let sandbox = Sandbox::new();
     let server = TestServer::start(&tmux, &sandbox, &[]).await;
-    let huge = json!({"layout": {"blob": "x".repeat(3 * 1024 * 1024)}, "client_id": "c"});
+    let huge = json!({"layout": {"blob": "x".repeat(3 * 1024 * 1024)}, "client_id": "c", "base_version": 0});
     let response = server.send_json("PUT", "/api/layout", &huge).await;
     assert_eq!(
         (response.status, response.error_code().as_str()),
@@ -1682,7 +1682,8 @@ async fn an_oversize_layout_is_413_and_malformed_requests_are_400() {
     for bad in [
         json!({"layout": {}}),
         json!({"client_id": "c"}),
-        json!({"layout": {}, "client_id": 3}),
+        json!({"layout": {}, "client_id": 3, "base_version": 0}),
+        json!({"layout": {}, "client_id": "c"}),
     ] {
         let response = server.send_json("PUT", "/api/layout", &bad).await;
         assert_eq!(

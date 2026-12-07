@@ -135,8 +135,15 @@ export class Api {
     return this.request('GET', 'api/layout');
   }
 
-  putLayout(layout, clientId, { keepalive = false } = {}) {
-    return this.request('PUT', 'api/layout', { json: { layout, client_id: clientId }, keepalive });
+  /**
+   * PUT api/layout. `baseVersion` is the layout version this page last loaded or saved; when
+   * the server is further on it answers 409 "stale" and stores nothing.
+   */
+  putLayout(layout, clientId, baseVersion, { keepalive = false } = {}) {
+    return this.request('PUT', 'api/layout', {
+      json: { layout, client_id: clientId, base_version: baseVersion },
+      keepalive,
+    });
   }
 
   /** Upload one file; resolves to {path, bytes, mime}. */
