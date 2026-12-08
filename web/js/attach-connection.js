@@ -124,6 +124,19 @@ export class AttachConnection extends EventHub {
     this.start();
   }
 
+  /**
+   * Reconnect now because something says the server is reachable again: the status stream came
+   * back, the browser is online again, or the tab was shown again. Only a `waiting` connection
+   * is touched (a `closed` one waits for the session to come back, `open`/`connecting` have
+   * nothing to retry), and unlike retryNow() the backoff step is kept: a connection that keeps
+   * failing still waits longer each time.
+   */
+  retryOnSignal() {
+    if (this.state !== 'waiting') return;
+    this.#clearTimer();
+    this.start();
+  }
+
   /** Send raw input bytes to the PTY. Returns false when not connected. */
   sendInput(bytes) {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return false;
