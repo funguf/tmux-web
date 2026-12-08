@@ -146,6 +146,7 @@ export class TerminalPanel {
       },
     });
 
+    this.#installReconnectSignals();
     this.#installInteractions();
     this.#scheduleLayout();
   }
@@ -489,6 +490,40 @@ export class TerminalPanel {
     if (this.disposed || this.conn.state !== 'closed') return;
     if (!RECOVERABLE_REASONS.has(this.conn.reason)) return;
     if (status.running && this.services.store.hasSession(this.session)) this.conn.start();
+  }
+
+  /**
+   * Retry a `waiting` attach as soon as something proves the server is reachable again, instead
+   * of sitting out the rest of the backoff timer (up to 10 s) after a server restart or a sleep:
+   * the status stream reconnected (its socket is the one that says "the server answers"), the
+   * browser reports it is online, or the tab was shown again. Deliberately not every `status`
+   * frame, and never a `closed` panel: that one waits for a status frame saying its session is
+   * back (#onStatus), and a panel whose attach keeps failing keeps its growing backoff step
+   * (AttachConnection.retryOnSignal).
+   */
+  #installReconnectSignals() {
+    const retry = () => {
+      if (!this.disposed) this.conn.retryOnSignal();
+    };
+    const onOnline = () => retry();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') retry();
+    };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibility);
+    this.disposables.push(
+      {
+        dispose: () => {
+          window.removeEventListener('online', onOnline);
+          document.removeEventListener('visibilitychange', onVisibility);
+        },
+      },
+      {
+        dispose: this.services.store.on('connection', (connected) => {
+          if (connected) retry();
+        }),
+      },
+    );
   }
 
   async #recreateSession() {

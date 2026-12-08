@@ -561,7 +561,10 @@ Required behaviour:
    no longer exists" + [Recreate session] (POST /api/sessions with that name) + [Close panel];
    `no-server`/`server-down` → "tmux server is not running"; `detached` → [Reattach]; network error → retry with backoff 1, 2, 4, 8, 10 s + [Retry now].
    A disconnected panel (except `detached`) reconnects automatically when a `status` event shows
-   its session name present on a running server.
+   its session name present on a running server. A panel waiting on the backoff also retries at
+   once — keeping its current backoff step, so a persistent error keeps backing off — when the
+   events socket reconnects, when the window fires `online`, or when the document becomes visible
+   again; not on every `status` frame.
 7. **Names follow tmux**: on every `status` event, a panel whose `serverId` equals the current
    server id and whose `sessionId` matches a session with a different name gets the new title
    and params (layout saved). Connected panels learn `sessionId`/`serverId` by name.
